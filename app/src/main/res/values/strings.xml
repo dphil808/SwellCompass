@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Swell Compass</string>
+    <string name="widget_name">Swell Compass (4x2)</string>
+    <string name="widget_description">Live Kauai 360° swell compass with fast forecast playback and date/time.</string>
+</resources>
