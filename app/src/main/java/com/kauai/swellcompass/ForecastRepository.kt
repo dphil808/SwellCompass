@@ -9,6 +9,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import kotlin.math.abs
@@ -29,13 +30,15 @@ data class HourlyFrame(
     val timeLabel: String,
     val windFromDeg: Int,
     val windSpeedMph: Int,
+    val tideHeightFt: Double,
+    val tideRising: Boolean,
     val swells: List<SwellTrain>
 )
 
 object ForecastRepository {
 
     private const val PREFS_NAME = "swell_compass_widget_cache"
-    private const val KEY_FRAMES_JSON = "frames_json"
+    private const val KEY_FRAMES_JSON = "frames_json_v2"
     private const val KEY_LAST_FETCH_MS = "last_fetch_ms"
 
     private val HST: TimeZone = TimeZone.getTimeZone("Pacific/Honolulu")
@@ -57,7 +60,8 @@ object ForecastRepository {
         return try {
             val marineRaw = httpGet(MARINE_URL)
             val weatherRaw = httpGet(WEATHER_URL)
-            val frames = parseOpenMeteo(marineRaw, weatherRaw)
+            val tideMap = fetchNoaaNawiliwiliTides()
+            val frames = parseOpenMeteo(marineRaw, weatherRaw, tideMap)
             if (frames.isNotEmpty()) {
                 saveCache(context, frames)
                 frames
@@ -66,6 +70,37 @@ object ForecastRepository {
             }
         } catch (_: Exception) {
             loadCachedOrFallback(context)
+        }
+    }
+
+    private fun fetchNoaaNawiliwiliTides(): Map<String, Pair<Double, Boolean>> {
+        return try {
+            val ymdFmt = SimpleDateFormat("yyyyMMdd", Locale.US).apply { timeZone = HST }
+            val beginDate = ymdFmt.format(Date())
+            val noaaUrl =
+                "https://api.tidesandcurrents.noaa.gov/api/prod/datagetter" +
+                    "?product=predictions&application=kauai_surf_compass" +
+                    "&begin_date=$beginDate&range=144&datum=MLLW&station=1611400" +
+                    "&time_zone=lst_ldt&units=english&interval=h&format=json"
+            val raw = httpGet(noaaUrl)
+            val json = JSONObject(raw)
+            val preds = json.optJSONArray("predictions") ?: return emptyMap()
+            val map = HashMap<String, Pair<Double, Boolean>>(preds.length())
+            for (i in 0 until preds.length()) {
+                val p = preds.getJSONObject(i)
+                val tStr = p.optString("t", "") // "yyyy-MM-dd HH:mm"
+                val vCurr = p.optString("v", "").toDoubleOrNull() ?: continue
+                val vNext = if (i + 1 < preds.length()) {
+                    preds.getJSONObject(i + 1).optString("v", "").toDoubleOrNull() ?: vCurr
+                } else {
+                    vCurr
+                }
+                val isoKey = tStr.replace(" ", "T")
+                map[isoKey] = Pair((vCurr * 100.0).roundToInt() / 100.0, vNext >= vCurr)
+            }
+            map
+        } catch (_: Exception) {
+            emptyMap()
         }
     }
 
@@ -98,6 +133,8 @@ object ForecastRepository {
                             timeLabel = o.getString("timeLabel"),
                             windFromDeg = o.getInt("windFromDeg"),
                             windSpeedMph = o.getInt("windSpeedMph"),
+                            tideHeightFt = o.optDouble("tideHeightFt", 1.0),
+                            tideRising = o.optBoolean("tideRising", true),
                             swells = swells
                         )
                     )
@@ -143,6 +180,8 @@ object ForecastRepository {
             o.put("timeLabel", f.timeLabel)
             o.put("windFromDeg", f.windFromDeg)
             o.put("windSpeedMph", f.windSpeedMph)
+            o.put("tideHeightFt", f.tideHeightFt)
+            o.put("tideRising", f.tideRising)
             val sArr = JSONArray()
             for (s in f.swells) {
                 val so = JSONObject()
@@ -178,7 +217,11 @@ object ForecastRepository {
         }
     }
 
-    private fun parseOpenMeteo(marineRaw: String, weatherRaw: String): List<HourlyFrame> {
+    private fun parseOpenMeteo(
+        marineRaw: String,
+        weatherRaw: String,
+        tideMap: Map<String, Pair<Double, Boolean>>
+    ): List<HourlyFrame> {
         val marineArr = JSONArray(marineRaw)
         val weatherArr = JSONArray(weatherRaw)
         if (marineArr.length() == 0) return emptyList()
@@ -261,6 +304,8 @@ object ForecastRepository {
                 ((ang.roundToInt() % 360) + 360) % 360
             } else 65
 
+            val tidePair = tideMap[iso] ?: fallbackTideAtHour(h)
+
             frames.add(
                 HourlyFrame(
                     isoTime = iso,
@@ -269,11 +314,19 @@ object ForecastRepository {
                     timeLabel = timeFmt.format(dt),
                     windFromDeg = windDeg,
                     windSpeedMph = windMph,
+                    tideHeightFt = tidePair.first,
+                    tideRising = tidePair.second,
                     swells = deduped
                 )
             )
         }
         return frames
+    }
+
+    private fun fallbackTideAtHour(h: Int): Pair<Double, Boolean> {
+        val curr = 0.9 + 0.85 * sin(h * Math.PI / 6.21)
+        val next = 0.9 + 0.85 * sin((h + 1) * Math.PI / 6.21)
+        return Pair((curr * 10.0).roundToInt() / 10.0, next >= curr)
     }
 
     private fun deduplicateSwells(raw: List<SwellTrain>): List<SwellTrain> {
@@ -316,6 +369,7 @@ object ForecastRepository {
             val phase = h / 12.0
             val nwHeight = (5.5 + 2.2 * sin(phase)).let { (it * 10.0).roundToInt() / 10.0 }
             val tradeHeight = (3.4 + 0.8 * cos(phase * 0.7)).let { (it * 10.0).roundToInt() / 10.0 }
+            val tidePair = fallbackTideAtHour(h)
             frames.add(
                 HourlyFrame(
                     isoTime = isoFmt.format(dt),
@@ -324,6 +378,8 @@ object ForecastRepository {
                     timeLabel = timeFmt.format(dt),
                     windFromDeg = 65 + (8 * sin(phase)).roundToInt(),
                     windSpeedMph = 12 + (4 * cos(phase)).roundToInt(),
+                    tideHeightFt = tidePair.first,
+                    tideRising = tidePair.second,
                     swells = listOf(
                         SwellTrain(fromDeg = 325, heightFt = nwHeight, periodS = 14),
                         SwellTrain(fromDeg = 70, heightFt = tradeHeight, periodS = 8),

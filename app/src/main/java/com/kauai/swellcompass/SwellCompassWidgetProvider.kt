@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.widget.RemoteViews
+import java.util.Locale
 import java.util.concurrent.Executors
 
 class SwellCompassWidgetProvider : AppWidgetProvider() {
@@ -91,6 +92,8 @@ class SwellCompassWidgetProvider : AppWidgetProvider() {
                 "Flat / Calm"
             }
             val windSummary = "Wind: ${ForecastRepository.degToCompass(frame.windFromDeg)} ${frame.windSpeedMph}mph"
+            val tideArrow = if (frame.tideRising) "▲" else "▼"
+            val tideSummary = String.format(Locale.US, "Tide: %.1fft %s", frame.tideHeightFt, tideArrow)
 
             val openAppIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -119,10 +122,11 @@ class SwellCompassWidgetProvider : AppWidgetProvider() {
             for (widgetId in ids) {
                 val views = RemoteViews(context.packageName, R.layout.widget_swell_compass)
                 views.setImageViewBitmap(R.id.widgetCompassImage, compassBmp)
-                views.setTextViewText(R.id.widgetDateText, "$prefixTag • ${frame.dateLabel}")
-                views.setTextViewText(R.id.widgetTimeText, "${frame.timeLabel} HST")
+                views.setTextViewText(R.id.widgetDateText, if (prefixTag == "NOW") frame.dateLabel else "$prefixTag ${frame.dateLabel}")
+                views.setTextViewText(R.id.widgetTimeText, frame.timeLabel)
                 views.setTextViewText(R.id.widgetSwellText, swellSummary)
                 views.setTextViewText(R.id.widgetWindText, windSummary)
+                views.setTextViewText(R.id.widgetTideText, tideSummary)
 
                 if (playing) {
                     views.setInt(R.id.widgetPlayBtn, "setBackgroundResource", R.drawable.widget_stop_btn_bg)
